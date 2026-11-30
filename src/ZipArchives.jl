@@ -53,6 +53,7 @@ using ArgCheck: @argcheck
 using Zlib_jll: Zlib_jll
 using InputBuffers: InputBuffer
 using PrecompileTools: @setup_workload, @compile_workload
+using Inscription: Inscription, LittleEndian
 
 include("constants.jl")
 include("filename-checks.jl")

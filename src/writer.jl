@@ -242,12 +242,7 @@ end
 Write little endian Integer or String or bytes to a buffer.
 =#
 function write_buffer(b::Vector{UInt8}, p::Int, x::Integer)::Int
-    for i in 1:sizeof(x)
-        b[p] = x%UInt8
-        x >>= 8
-        p += 1
-    end
-    sizeof(x)
+    Inscription.encode!(b, p, x, LittleEndian())
 end
 # function write_buffer(b::Vector{UInt8}, p::Int, x::AbstractVector{UInt8})::Int
 #     copyto!(b, p, x, firstindex(x), length(x))

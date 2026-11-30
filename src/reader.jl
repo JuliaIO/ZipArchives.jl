@@ -633,38 +633,41 @@ function parse_central_directory(io::IO)
     (;entries, central_dir_buffer, central_dir_offset)
 end
 
+# Fixed size part of a central directory file header.
+const CentralHeaderFixed = Tuple{
+    UInt32,                         # central file header signature
+    UInt8, UInt8,                   # version made by, os
+    UInt16, UInt16, UInt16,         # version needed, bit flags, method
+    UInt32, UInt32, UInt32, UInt32, # dos datetime, crc32, compressed size, uncompressed size
+    UInt16, UInt16, UInt16,         # name length, extras length, comment length
+    UInt16, UInt16,                 # disk number start, internal attrs
+    UInt32, UInt32,                 # external attrs, local header offset
+}
+
 function parse_central_directory_headers!(central_dir_buffer::Vector{UInt8}, num_entries::Int64)::Vector{EntryInfo}
-    io_b = InputBuffer(central_dir_buffer)
-    seekstart(io_b)
+    mem = central_dir_buffer
+    LE = LittleEndian()
+    # index of the next byte to parse
+    p::Int = 1
     # parse central directory headers
     entries = Vector{EntryInfo}(undef, num_entries)
     for i in 1:num_entries
-        @argcheck bytesavailable(io_b) ≥ 46
-        # central file header signature
-        @argcheck readle(io_b, UInt32) == 0x02014b50
-        version_made = readle(io_b, UInt8)
-        os = readle(io_b, UInt8)
+        @argcheck length(mem) - p + 1 ≥ 46
+        (
+            sig, version_made, os, version_needed_raw, bit_flags, method,
+            dos_datetime_raw, crc32, c_size32, u_size32,
+            name_len, extras_len, comment_len, disk16, internal_attrs,
+            external_attrs, offset32,
+        ) = Inscription.decode(mem, p, CentralHeaderFixed, LE)
+        p += 46
+        @argcheck sig == 0x02014b50
         # An old version of 7zip added the OS byte to version needed. So ignore the top byte here. https://sourceforge.net/p/sevenzip/bugs/1019/
-        version_needed = readle(io_b, UInt16) & 0x00FF
-        bit_flags = readle(io_b, UInt16)
-        method = readle(io_b, UInt16)
-        dos_datetime = DOSDateTime(readle(io_b, UInt32))
-        crc32 = readle(io_b, UInt32)
-        c_size32 = readle(io_b, UInt32)
-        u_size32 = readle(io_b, UInt32)
-        name_len = readle(io_b, UInt16)
-        extras_len = readle(io_b, UInt16)
-        comment_len = readle(io_b, UInt16)
-        disk16 = readle(io_b, UInt16)
-        internal_attrs = readle(io_b, UInt16)
-        external_attrs = readle(io_b, UInt32)
-        offset32 = readle(io_b, UInt32)
+        version_needed = version_needed_raw & 0x00FF
+        dos_datetime = DOSDateTime(dos_datetime_raw)
         # ensure there is enough room for the variable sized data
-        @argcheck bytesavailable(io_b) ≥ Int64(name_len) + Int64(extras_len) + Int64(comment_len)
-        name_start = position(io_b) + 1
-        skip(io_b, name_len)
-        name_end = position(io_b)
-        name_range = name_start:name_end
+        @argcheck length(mem) - p + 1 ≥ Int64(name_len) + Int64(extras_len) + Int64(comment_len)
+        name_range = p:p+Int(name_len)-1
+        p += name_len
         #reading the variable sized extra fields
         # Parse Zip64 and check disk number is 0
         # Assume no zip64 is used, unless the extra field is found
@@ -678,48 +681,51 @@ function parse_central_directory_headers!(central_dir_buffer::Vector{UInt8}, num
         n_disk_zip64 = false
         if !iszero(extras_len)
             extras_bytes_left::Int = extras_len
-            # local p::Int = 1
             while extras_bytes_left ≥ 4
-                local id = readle(io_b, UInt16)
-                local data_size::Int = readle(io_b, UInt16)
+                local id, data_size16 = Inscription.decode(mem, p, Tuple{UInt16, UInt16}, LE)
+                p += 4
+                local data_size::Int = data_size16
                 local data_size_left::Int = data_size
                 extras_bytes_left -= 4
                 @argcheck data_size ≤ extras_bytes_left
                 if id == 0x0001
                     if u_size32 == -1%UInt32 && data_size_left ≥ 8
-                        uncompressed_size = readle(io_b, UInt64)
+                        uncompressed_size = Inscription.decode(mem, p, UInt64, LE)
+                        p += 8
                         u_size_zip64 = true
                         data_size_left -= 8
                     end
                     if c_size32 == -1%UInt32 && data_size_left ≥ 8
-                        compressed_size = readle(io_b, UInt64)
+                        compressed_size = Inscription.decode(mem, p, UInt64, LE)
+                        p += 8
                         c_size_zip64 = true
                         data_size_left -= 8
                     end
                     if offset32 == -1%UInt32 && data_size_left ≥ 8
-                        offset = readle(io_b, UInt64)
+                        offset = Inscription.decode(mem, p, UInt64, LE)
+                        p += 8
                         offset_zip64 = true
                         data_size_left -= 8
                     end
                     if disk16 == -1%UInt16 && data_size_left ≥ 4
-                        n_disk = readle(io_b, UInt32)
+                        n_disk = Inscription.decode(mem, p, UInt32, LE)
+                        p += 4
                         @argcheck n_disk == 0
                         n_disk_zip64 = true
                         data_size_left -= 4
                     end
                 end
-                skip(io_b, data_size_left)
+                p += data_size_left
                 extras_bytes_left -= data_size
             end
-            skip(io_b, extras_bytes_left)
+            p += extras_bytes_left
         end
         @argcheck n_disk == 0
 
         comment_range = if !iszero(comment_len)
-            comment_start = position(io_b) + 1
-            skip(io_b, comment_len)
-            comment_end = position(io_b)
-            comment_start:comment_end
+            comment_start = p
+            p += comment_len
+            comment_start:p-1
         else
             1:0
         end
@@ -746,17 +752,8 @@ function parse_central_directory_headers!(central_dir_buffer::Vector{UInt8}, num
     end
     # Maybe num_entries was too small: See https://github.com/thejoshwolfe/yauzl/issues/60
     # In that case ignore any potential extra entries.
-    # Logging a warning here is not part of the zip spec, and causes JET
-    # to complain.
-    # Commented out warning:
-    # if bytesavailable(io_b) ≥ 4
-    #     if readle(io_b, UInt32) == 0x02014b50
-    #         @warn "There may be some entries that are being ignored"
-    #     end
-    #     skip(io_b, -4)
-    # end
 
-    resize!(central_dir_buffer, position(io_b))
+    resize!(central_dir_buffer, p-1)
     entries
 end
 
